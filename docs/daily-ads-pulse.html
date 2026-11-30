@@ -1,0 +1,542 @@
+<title>Daily Ads Pulse</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Nunito:wght@400;600;700;800&display=swap">
+<style>
+/* Layout: a notebook page. One big sketch of the whole system up top, then the details in hand-labelled sections. */
+:root {
+  --paper: #F4F6F3;
+  --card: #FFFFFF;
+  --ink: #1E2833;
+  --ink-soft: #4A5663;
+  --grid: rgba(36, 87, 197, 0.07);
+  --blue: #2457C5;
+  --green: #1F7A4D;
+  --red: #C23B4E;
+  --marker: rgba(245, 205, 60, 0.55);
+  --rule: rgba(30, 40, 51, 0.16);
+  --display: "Caveat", "Segoe Print", "Bradley Hand", cursive;
+  --body: "Nunito", ui-rounded, "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #161B21; --card: #1D232B; --ink: #E7EBEF; --ink-soft: #AAB4BF;
+    --grid: rgba(126, 166, 255, 0.06); --blue: #86A9FF; --green: #6FCB98; --red: #F2899A;
+    --marker: rgba(233, 200, 74, 0.32); --rule: rgba(231, 235, 239, 0.16);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #161B21; --card: #1D232B; --ink: #E7EBEF; --ink-soft: #AAB4BF;
+  --grid: rgba(126, 166, 255, 0.06); --blue: #86A9FF; --green: #6FCB98; --red: #F2899A;
+  --marker: rgba(233, 200, 74, 0.32); --rule: rgba(231, 235, 239, 0.16);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background-color: var(--paper);
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 15.5px;
+  line-height: 1.6;
+}
+.wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding-block: 40px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid;
+  gap: 56px;
+}
+h1, h2, h3 { font-family: var(--display); font-weight: 700; line-height: 1.1; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.8rem, 7vw, 4.2rem); }
+h2 { font-size: clamp(2rem, 4.5vw, 2.6rem); }
+h3 { font-size: 1.6rem; }
+p { margin: 0; }
+.hl { background: linear-gradient(transparent 55%, var(--marker) 55%, var(--marker) 92%, transparent 92%); padding: 0 4px; }
+.lede { max-width: 64ch; color: var(--ink-soft); font-size: 1.08rem; }
+.head { display: grid; gap: 14px; }
+.eyebrow { font-family: var(--display); font-size: 1.35rem; color: var(--blue); }
+section { display: grid; gap: 20px; min-width: 0; }
+.section-head { display: grid; gap: 6px; }
+.section-head p { color: var(--ink-soft); max-width: 66ch; }
+
+.sketch {
+  background: var(--card);
+  border: 2px solid var(--ink);
+  border-radius: 18px 6px 20px 5px / 6px 18px 5px 20px;
+  padding: 20px;
+  min-width: 0;
+}
+.sketch.blue { border-color: var(--blue); }
+.sketch.green { border-color: var(--green); }
+.sketch.red { border-color: var(--red); }
+
+/* Big diagram */
+.diagram { overflow-x: auto; padding: 8px 4px; }
+.diagram svg { display: block; width: 100%; min-width: 760px; height: auto; }
+.box { fill: var(--card); stroke-width: 2.2; }
+.b-ink { stroke: var(--ink); }
+.b-blue { stroke: var(--blue); }
+.b-green { stroke: var(--green); }
+.b-dash { stroke: var(--ink-soft); stroke-dasharray: 7 6; }
+.arrow { fill: none; stroke: var(--blue); stroke-width: 2.2; stroke-linecap: round; }
+.arrow.loop { stroke: var(--green); stroke-dasharray: 2 7; stroke-width: 2.6; }
+.arrow.dot { stroke: var(--ink-soft); stroke-dasharray: 3 6; }
+.head-fill { fill: var(--blue); }
+.head-green { fill: var(--green); }
+.t-col { font-family: var(--display); font-size: 21px; fill: var(--ink-soft); }
+.t-title { font-family: var(--display); font-weight: 700; font-size: 25px; fill: var(--ink); }
+.t-body { font-family: var(--body); font-size: 12.5px; fill: var(--ink-soft); }
+.t-tag { font-family: var(--body); font-size: 10.5px; font-weight: 800; letter-spacing: 0.08em; fill: var(--blue); }
+.t-arrow { font-family: var(--display); font-size: 17px; fill: var(--blue); }
+.t-loop { font-family: var(--display); font-size: 19px; fill: var(--green); }
+.marker { fill: var(--marker); }
+
+/* Slack mock */
+.slack { display: grid; gap: 16px; }
+.msg { display: grid; grid-template-columns: 40px 1fr; gap: 12px; min-width: 0; }
+.avatar {
+  width: 40px; height: 40px; border-radius: 9px; background: var(--blue); color: var(--card);
+  font-family: var(--display); font-weight: 700; font-size: 22px; display: grid; place-items: center;
+}
+.msg-body { display: grid; gap: 10px; min-width: 0; }
+.who { font-weight: 800; }
+.who small { font-weight: 600; color: var(--ink-soft); margin-left: 6px; }
+.thread { border-left: 3px solid var(--rule); padding-left: 16px; margin-left: 20px; display: grid; gap: 14px; }
+.note { font-size: 0.85rem; color: var(--ink-soft); font-style: italic; }
+.table-scroll { overflow-x: auto; min-width: 0; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 0.92rem; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px dashed var(--rule); white-space: nowrap; }
+th { font-weight: 800; font-size: 0.78rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-soft); }
+td.num, th.num { text-align: right; }
+.up { color: var(--green); font-weight: 700; }
+.down { color: var(--red); font-weight: 700; }
+.flag { color: var(--red); font-weight: 800; }
+.pill { display: inline-block; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.05em; padding: 1px 8px; border-radius: 999px; border: 1.5px solid currentColor; }
+.pill.new { color: var(--blue); }
+.pill.tired { color: var(--red); }
+.sub { font-family: var(--display); font-size: 1.35rem; font-weight: 700; }
+.summary { background: var(--marker); padding: 10px 12px; border-radius: 6px 14px 5px 12px; }
+
+/* Grids */
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; counter-reset: s; }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 38px 1fr; gap: 12px; align-items: start; }
+.steps li::before {
+  content: counter(s); font-family: var(--display); font-weight: 700; font-size: 1.5rem; color: var(--blue);
+  width: 34px; height: 34px; border: 2px solid var(--blue); border-radius: 50% 45% 52% 48%; display: grid; place-items: center; line-height: 1;
+}
+.steps b { display: block; }
+.checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.checks li { display: grid; grid-template-columns: 22px 1fr; gap: 10px; }
+.checks li::before { content: "✓"; font-weight: 800; color: var(--green); }
+.checks.x li::before { content: "✗"; color: var(--red); }
+.fetch { display: grid; gap: 0; }
+.fetch-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) minmax(0, 1.4fr); gap: 14px; padding: 14px 0; border-bottom: 1px dashed var(--rule); }
+.fetch-row:last-child { border-bottom: 0; }
+.box-tick { width: 20px; height: 20px; border: 2px solid var(--ink); border-radius: 4px 6px 3px 5px; margin-top: 3px; }
+.fetch-row .what { font-weight: 800; }
+.fetch-row .where { color: var(--ink-soft); font-size: 0.94rem; }
+code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.86em; background: var(--grid); padding: 1px 5px; border-radius: 4px; }
+.phases { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; }
+.phase { display: grid; gap: 8px; align-content: start; }
+.phase .when { font-family: var(--display); font-size: 1.3rem; color: var(--blue); }
+.keys { display: grid; gap: 10px; }
+@media (max-width: 640px) {
+  .fetch-row { grid-template-columns: 28px minmax(0, 1fr); }
+  .fetch-row .where { grid-column: 2; }
+  .thread { margin-left: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .arrow:not(.loop):not(.dot) { stroke-dasharray: 600; stroke-dashoffset: 0; }
+}
+</style>
+
+<div class="wrap">
+
+  <header class="head">
+    <div class="eyebrow">Zoop · performance marketing</div>
+    <h1>Daily Ads <span class="hl">Pulse</span></h1>
+    <p class="lede">Every morning, one Slack post shows what happened in Meta Ads yesterday, the same numbers as Linkrunner saw them, what changed and why, and which creatives drove it. Here's the whole machine on one page.</p>
+  </header>
+
+  <!-- 1. The big picture -->
+  <section>
+    <div class="section-head">
+      <h2>The whole thing, in one sketch</h2>
+      <p>Data comes in from the left. Two cloud jobs do the work in the middle. Slack and your team sit on the right. New creatives your team makes flow back into Drive, and the loop starts again.</p>
+    </div>
+    <div class="sketch diagram">
+      <svg viewBox="0 0 1040 550" role="img" aria-label="System diagram: Meta Ads Manager, Linkrunner and Google Drive feed two cloud jobs. Job 2 tags creatives with Claude and writes them to a catalog sheet. Job 1 pulls ad data and the tags every morning, gets a short summary from Claude, and posts to Slack. The team acts and uploads new creatives to Drive.">
+        <defs>
+          <filter id="rough" x="-5%" y="-5%" width="110%" height="110%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.025" numOctaves="2" seed="7"/>
+            <feDisplacementMap in="SourceGraphic" scale="3.2"/>
+          </filter>
+          <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 L3,5 Z" class="head-fill"/>
+          </marker>
+          <marker id="ahg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 L3,5 Z" class="head-green"/>
+          </marker>
+        </defs>
+
+        <!-- column labels -->
+        <text class="t-col" x="135" y="40" text-anchor="middle">where data lives</text>
+        <text class="t-col" x="450" y="40" text-anchor="middle">the engine (cloud)</text>
+        <text class="t-col" x="722" y="40" text-anchor="middle">helpers</text>
+        <text class="t-col" x="944" y="40" text-anchor="middle">output</text>
+
+        <!-- boxes, roughened -->
+        <g filter="url(#rough)">
+          <rect class="box b-ink" x="20" y="60" width="230" height="132" rx="8"/>
+          <rect class="box b-ink" x="20" y="225" width="230" height="112" rx="8"/>
+          <rect class="box b-ink" x="20" y="370" width="230" height="97" rx="8"/>
+
+          <rect class="box b-blue" x="320" y="62" width="260" height="140" rx="8"/>
+          <rect class="box b-dash" x="320" y="242" width="260" height="88" rx="8"/>
+          <rect class="box b-blue" x="320" y="368" width="260" height="105" rx="8"/>
+
+          <rect class="box b-dash" x="630" y="212" width="185" height="108" rx="8"/>
+          <rect class="box b-dash" x="630" y="392" width="185" height="84" rx="8"/>
+
+          <rect class="box b-green" x="860" y="62" width="168" height="168" rx="8"/>
+          <rect class="box b-green" x="860" y="300" width="168" height="140" rx="8"/>
+        </g>
+
+        <!-- highlighter swipes -->
+        <rect class="marker" x="336" y="94" width="196" height="16" rx="4"/>
+        <rect class="marker" x="336" y="400" width="214" height="16" rx="4"/>
+
+        <!-- arrows, roughened -->
+        <g filter="url(#rough)">
+          <path class="arrow" d="M250,125 L318,125" marker-end="url(#ah)"/>
+          <path class="arrow" d="M250,272 C288,272 286,186 318,186" marker-end="url(#ah)"/>
+          <path class="arrow" d="M250,420 L318,420" marker-end="url(#ah)"/>
+          <path class="arrow" d="M450,368 L450,334" marker-end="url(#ah)"/>
+          <path class="arrow" d="M450,242 L450,206" marker-end="url(#ah)"/>
+          <path class="arrow" d="M580,182 C606,186 616,200 636,212" marker-end="url(#ah)"/>
+          <path class="arrow" d="M636,320 C616,334 604,372 582,384" marker-end="url(#ah)"/>
+          <path class="arrow" d="M580,100 L856,100" marker-end="url(#ah)"/>
+          <path class="arrow" d="M944,230 L944,296" marker-end="url(#ah)"/>
+          <path class="arrow dot" d="M630,434 L584,434"/>
+          <path class="arrow loop" d="M944,440 L944,510 L135,510 L135,472" marker-end="url(#ahg)"/>
+        </g>
+
+        <!-- Sources -->
+        <text class="t-title" x="36" y="92">Meta Ads Manager</text>
+        <text class="t-body" x="36" y="116">spend · impressions · CPM</text>
+        <text class="t-body" x="36" y="135">installs · signups · Bid Pass</text>
+        <text class="t-body" x="36" y="154">per ad: hook · hold · link CTR</text>
+        <text class="t-body" x="36" y="173">frequency · budgets · change log</text>
+
+        <text class="t-title" x="36" y="257">Linkrunner</text>
+        <text class="t-body" x="36" y="281">installs · signups · Bid Pass</text>
+        <text class="t-body" x="36" y="300">Android app + iOS web-to-app</text>
+        <text class="t-body" x="36" y="319">Reporting API</text>
+
+        <text class="t-title" x="36" y="402">Google Drive</text>
+        <text class="t-body" x="36" y="426">creatives folder</text>
+        <text class="t-body" x="36" y="445">files named CR0142_…</text>
+
+        <!-- Engine -->
+        <text class="t-tag" x="336" y="84">GITHUB ACTIONS · CLOUD</text>
+        <text class="t-title" x="336" y="110">Job 1 · Daily report</text>
+        <text class="t-body" x="336" y="134">every day at 9:00 IST</text>
+        <text class="t-body" x="336" y="153">pull → compute → flag → post</text>
+        <text class="t-body" x="336" y="172">never waits for Job 2</text>
+
+        <text class="t-tag" x="336" y="264">GOOGLE SHEET</text>
+        <text class="t-title" x="336" y="290">Catalog sheet</text>
+        <text class="t-body" x="336" y="313">1 row per creative: hook · message ·</text>
+        <text class="t-body" x="336" y="326">persona · angle · format</text>
+
+        <text class="t-tag" x="336" y="390">GITHUB ACTIONS · CLOUD</text>
+        <text class="t-title" x="336" y="416">Job 2 · Creative tagger</text>
+        <text class="t-body" x="336" y="440">every few hours</text>
+        <text class="t-body" x="336" y="459">new files → frames + transcript</text>
+
+        <!-- Helpers -->
+        <text class="t-title" x="646" y="242">Claude API</text>
+        <text class="t-body" x="646" y="266">tags each new creative</text>
+        <text class="t-body" x="646" y="285">writes the short</text>
+        <text class="t-body" x="646" y="304">“what changed” note</text>
+
+        <text class="t-title" x="646" y="422">Secrets vault</text>
+        <text class="t-body" x="646" y="446">GitHub Secrets</text>
+        <text class="t-body" x="646" y="465">used by both jobs</text>
+
+        <!-- Output -->
+        <text class="t-title" x="876" y="94">Slack channel</text>
+        <text class="t-body" x="876" y="118">main post:</text>
+        <text class="t-body" x="876" y="137">7 metrics, Meta vs LR</text>
+        <text class="t-body" x="876" y="156">flags + what changed</text>
+        <text class="t-body" x="876" y="180">thread:</text>
+        <text class="t-body" x="876" y="199">budgets + changes</text>
+        <text class="t-body" x="876" y="218">top creatives + fatigue</text>
+
+        <text class="t-title" x="876" y="332">Your team</text>
+        <text class="t-body" x="876" y="356">spot → diagnose → act</text>
+        <text class="t-body" x="876" y="375">refresh tired ads</text>
+        <text class="t-body" x="876" y="394">shift budget</text>
+        <text class="t-body" x="876" y="413">brief new angles</text>
+
+        <!-- Arrow labels -->
+        <text class="t-arrow" x="285" y="116" text-anchor="middle">token</text>
+        <text class="t-arrow" x="262" y="214">server key</text>
+        <text class="t-arrow" x="285" y="411" text-anchor="middle">robot login</text>
+        <text class="t-arrow" x="460" y="358">writes tags</text>
+        <text class="t-arrow" x="460" y="230">tags by creative ID</text>
+        <text class="t-arrow" x="588" y="205">numbers only</text>
+        <text class="t-arrow" x="592" y="352">frames + your guide</text>
+        <text class="t-arrow" x="718" y="90" text-anchor="middle">Slack webhook · 9:00 IST</text>
+        <text class="t-arrow" x="954" y="270">read</text>
+        <text class="t-loop" x="540" y="536" text-anchor="middle">new creatives go into Drive, and the loop starts again</text>
+      </svg>
+    </div>
+  </section>
+
+  <!-- 2. The Slack post -->
+  <section>
+    <div class="section-head">
+      <h2>What lands in Slack each morning</h2>
+      <p>A short main post you can read in 20 seconds, with the detail in a thread reply so the channel stays clean. The layout is final; the numbers and tags below are made up for illustration.</p>
+    </div>
+
+    <div class="sketch slack">
+      <div class="msg">
+        <div class="avatar" aria-hidden="true">P</div>
+        <div class="msg-body">
+          <div class="who">Ads Pulse <small>9:00 AM</small></div>
+          <div><b>Yesterday · Sun 29 Nov (IST)</b> · all Meta campaigns</div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>Metric</th><th class="num">Meta</th><th class="num">Linkrunner</th><th class="num">vs 7-day avg</th></tr></thead>
+              <tbody>
+                <tr><td>Spend</td><td class="num">₹6,084</td><td class="num">₹6,084</td><td class="num">+4%</td></tr>
+                <tr><td>Impressions</td><td class="num">59,629</td><td class="num">59,629</td><td class="num">+2%</td></tr>
+                <tr><td>CPM</td><td class="num">₹102</td><td class="num">₹102</td><td class="num">+2%</td></tr>
+                <tr><td>New app downloads</td><td class="num">510 <span class="note">Android</span></td><td class="num">589</td><td class="num">+6%</td></tr>
+                <tr><td>Signups</td><td class="num">397 <span class="note">Android</span></td><td class="num">469</td><td class="num">−3%</td></tr>
+                <tr><td>Bid Pass purchases</td><td class="num">118</td><td class="num">96</td><td class="num flag">+24% ▲</td></tr>
+                <tr><td>Cost per Bid Pass</td><td class="num">₹52</td><td class="num">₹63</td><td class="num up">−18% ▼</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="summary"><b>What changed:</b> Bid Pass purchases are up 24% on flat spend. Two new ads with a college + discount angle (CR0158, CR0161) brought in 31 of 118. Budgets didn't change and CPM is steady, so the lift came from creatives, not delivery.</div>
+          <div class="note">Meta vs Linkrunner gap on Bid Pass: 23% (normal range 15–25%). iOS web-to-app installs and signups come from Linkrunner only.</div>
+        </div>
+      </div>
+
+      <div class="thread">
+        <div class="msg">
+          <div class="avatar" aria-hidden="true">P</div>
+          <div class="msg-body">
+            <div class="who">Ads Pulse <small>thread reply</small></div>
+
+            <div class="sub">Budgets &amp; changes</div>
+            <div class="table-scroll">
+              <table>
+                <tbody>
+                  <tr><td>Android · Bid Pass · Broad</td><td class="num">₹4,000/day</td><td>no change</td></tr>
+                  <tr><td>iOS web-to-app · Bid Pass</td><td class="num">₹1,500 → ₹2,000/day</td><td>edited 4:10 PM</td></tr>
+                  <tr><td>Ads launched</td><td colspan="2">CR0158, CR0161</td></tr>
+                  <tr><td>Ads paused</td><td colspan="2">CR0119</td></tr>
+                  <tr><td>Day before (28 Nov), updated</td><td colspan="2">Meta Bid Pass 104 → 111 (late conversions)</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="sub">Top creatives · last 7 days</div>
+            <div class="note">Ranked by Bid Pass purchases. Only ads with at least ₹500 spend and 3 purchases. The real post lists 10.</div>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th>Creative</th><th>Persona</th><th>Angle</th><th class="num">Hook</th><th class="num">Hold</th><th class="num">Link CTR</th><th class="num">Freq</th><th class="num">Bid Pass</th><th class="num">Cost/BP</th></tr></thead>
+                <tbody>
+                  <tr><td>CR0142</td><td>college</td><td>discount</td><td class="num">34%</td><td class="num">18%</td><td class="num">1.9%</td><td class="num">1.6</td><td class="num">64</td><td class="num">₹48</td></tr>
+                  <tr><td>CR0127 <span class="pill tired">TIRED</span></td><td>working pro</td><td>social proof</td><td class="num">26%</td><td class="num">24%</td><td class="num">1.4%</td><td class="num">2.8</td><td class="num">41</td><td class="num">₹66</td></tr>
+                  <tr><td>CR0158 <span class="pill new">NEW</span></td><td>college</td><td>discount</td><td class="num">31%</td><td class="num">21%</td><td class="num">2.2%</td><td class="num">1.1</td><td class="num">22</td><td class="num">₹41</td></tr>
+                  <tr><td>CR0161 <span class="pill new">NEW</span></td><td>college</td><td>FOMO</td><td class="num">29%</td><td class="num">16%</td><td class="num">1.7%</td><td class="num">1.0</td><td class="num">9</td><td class="num">₹55</td></tr>
+                  <tr><td>CR0133</td><td colspan="2"><i>not yet tagged</i></td><td class="num">22%</td><td class="num">19%</td><td class="num">1.2%</td><td class="num">1.9</td><td class="num">7</td><td class="num">₹71</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p><b>Mix of the top 10:</b> 7 college, 5 discount angle (yesterday: 4 college, 6 discount).</p>
+            <p><b>Fatigue:</b> CR0127's frequency rose 2.1 → 2.8 over 5 days while its hook rate fell 31% → 26%. Worth refreshing.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Where numbers come from -->
+  <section>
+    <div class="section-head">
+      <h2>Where each number comes from</h2>
+      <p>Two figures side by side wherever both sources really measure the same thing. For iOS web-to-app, Meta never sees the install, so installs and signups there come from Linkrunner only.</p>
+    </div>
+    <div class="sketch table-scroll">
+      <table>
+        <thead><tr><th>Metric</th><th>Android app campaigns</th><th>iOS web-to-app campaigns</th><th>How it's calculated</th></tr></thead>
+        <tbody>
+          <tr><td>Spend · Impressions</td><td>Meta + Linkrunner</td><td>Meta + Linkrunner</td><td>as reported</td></tr>
+          <tr><td>CPM</td><td>Meta + Linkrunner</td><td>Meta + Linkrunner</td><td>spend ÷ impressions × 1,000</td></tr>
+          <tr><td>New app downloads</td><td>Meta + Linkrunner</td><td>Linkrunner</td><td>installs</td></tr>
+          <tr><td>Signups</td><td>Meta + Linkrunner</td><td>Linkrunner</td><td>CompleteRegistration on Meta</td></tr>
+          <tr><td>Bid Pass purchases</td><td>Meta + Linkrunner</td><td>Meta + Linkrunner</td><td>Meta gets it as <code>Bid_Pass_Purchased</code></td></tr>
+          <tr><td>Cost per Bid Pass</td><td>Meta + Linkrunner</td><td>Meta + Linkrunner</td><td>spend ÷ Bid Pass purchases</td></tr>
+          <tr><td>Hook rate (per ad)</td><td colspan="2">Meta</td><td>3-second plays ÷ impressions</td></tr>
+          <tr><td>Hold rate (per ad)</td><td colspan="2">Meta</td><td>ThruPlays ÷ 3-second plays</td></tr>
+          <tr><td>Link CTR (per ad)</td><td colspan="2">Meta</td><td>link clicks ÷ impressions</td></tr>
+          <tr><td>Frequency (per ad)</td><td colspan="2">Meta</td><td>impressions ÷ reach</td></tr>
+          <tr><td>Budgets &amp; edits</td><td colspan="2">Meta</td><td>campaign daily budget + account activity log</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 4. Creative analysis -->
+  <section>
+    <div class="section-head">
+      <h2>How creatives get understood</h2>
+      <p>The tags for a creative never change after it's analyzed. Only its numbers change day to day. That's why Job 2 can run on its own schedule without the morning report ever showing stale information.</p>
+    </div>
+    <div class="grid-2">
+      <div class="sketch blue">
+        <ol class="steps">
+          <li><div><b>You walk me through 2–3 creatives</b>How your team reads a hook, a persona, an angle. One clear winner and one clear loser teach the most.</div></li>
+          <li><div><b>I write your classification guide</b>A fixed tag list, a definition for each tag, and your examples. You approve it.</div></li>
+          <li><div><b>Your team uploads to Drive</b>Each file gets an ID, like <code>CR0142_college_discount_ugc.mp4</code>, and the same ID goes in the Meta ad name.</div></li>
+          <li><div><b>Job 2 picks up new files</b>Every few hours, it signs in as the robot account and looks for files with no row in the sheet yet.</div></li>
+          <li><div><b>Video becomes something Claude can read</b>Frames are pulled, with extra frames in the first 3 seconds since that's the hook, and the audio is transcribed.</div></li>
+          <li><div><b>Claude tags it using your guide</b>Hook, core message, persona, angle, format, creator. One new row in the catalog sheet.</div></li>
+          <li><div><b>The morning report joins tags to numbers</b>By creative ID and Meta ad ID, so rankings and the mix line know what each ad is about.</div></li>
+        </ol>
+      </div>
+      <div class="sketch">
+        <div class="keys">
+          <h3>How the robot gets into Drive</h3>
+          <p>The Drive connector in a chat is signed in as you, so it only works while you're talking to Claude. The automation gets its own <b>service account</b>: a robot Google account with an email like <code>pulse-bot@zoop.iam.gserviceaccount.com</code>.</p>
+          <p>You share the Drive folder and the catalog sheet with that email, the same way you'd share with a teammate. That's all it needs.</p>
+          <p>Its login is a key file, kept in the secrets vault. The cloud job uses it to sign in, read new files and write rows. Your Mac can be off.</p>
+          <h3 style="margin-top:10px">If tagging hasn't happened yet</h3>
+          <p>The report shows the ad as <i>not yet tagged</i> and still shows its numbers. It never guesses. If files go into Drive before the ads launch, this will rarely happen.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Guardrails -->
+  <section>
+    <div class="section-head">
+      <h2>Guardrails</h2>
+      <p>The rules that keep the numbers trustworthy and the setup safe.</p>
+    </div>
+    <div class="grid-2">
+      <div class="sketch green">
+        <h3>Accuracy</h3>
+        <ul class="checks" style="margin-top:12px">
+          <li><span>Code calculates every number. Claude only writes the short note from numbers already calculated, so it can't get a figure wrong.</span></li>
+          <li><span>Meta and Linkrunner are only compared where both measure the same thing.</span></li>
+          <li><span>The day before is pulled again each morning, because Meta keeps adding late conversions for up to 7 days.</span></li>
+          <li><span>A metric is flagged only when it moves more than 20% from its 7-day average.</span></li>
+          <li><span>Creative rankings use 7-day numbers with at least ₹500 spend and 3 Bid Pass purchases, so one lucky day doesn't crown a winner.</span></li>
+          <li><span>Ads are matched by Meta ad ID, not by name, because names get edited and copied.</span></li>
+          <li><span>All days are in IST.</span></li>
+        </ul>
+      </div>
+      <div class="sketch red">
+        <h3>Safety</h3>
+        <ul class="checks" style="margin-top:12px">
+          <li><span>Read-only access everywhere. The Meta token can read ads but can't change a budget, ad or campaign.</span></li>
+          <li><span>Keys live in a <code>.env</code> file on your Mac and in GitHub Secrets. Never in the chat, never in the code.</span></li>
+          <li><span>Tags come only from your approved list. New tags get added by you, not invented by Claude.</span></li>
+          <li><span>You review the first batch of tagged creatives before the tags appear in reports.</span></li>
+          <li><span>The two jobs never wait on each other, so a slow tagging run can't delay the morning post.</span></li>
+        </ul>
+        <h3 style="margin-top:18px">Left out on purpose</h3>
+        <ul class="checks x" style="margin-top:12px">
+          <li><span>Ad rejections and learning-phase alerts</span></li>
+          <li><span>All-clicks CTR (link CTR only)</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Using it -->
+  <section>
+    <div class="section-head">
+      <h2>How the team uses it</h2>
+      <p>Each morning's post answers one question: did something move, and why? The usual explanations, roughly in the order to check them:</p>
+    </div>
+    <div class="grid-2">
+      <div class="sketch">
+        <ul class="checks">
+          <li><span><b>Did we change a budget?</b> If spend moved about as much as the budget did, the change was ours. If budget stayed flat and spend moved, it's Meta's delivery.</span></li>
+          <li><span><b>Did we launch or pause ads?</b> New ads show up in the change log and with a NEW tag in the rankings.</span></li>
+          <li><span><b>Is a winner getting tired?</b> Frequency going up while hook rate or link CTR goes down, over 3–5 days.</span></li>
+          <li><span><b>Did the creative mix shift?</b> The top-10 mix line shows which personas and angles are winning today versus yesterday.</span></li>
+        </ul>
+      </div>
+      <div class="sketch">
+        <ul class="checks">
+          <li><span><b>Act:</b> refresh tired creatives, move budget toward what's working, pause what isn't.</span></li>
+          <li><span><b>Brief:</b> the Monday summary groups a week of results by tag, for example "discount hooks well but holds badly; college personas convert cheapest". That becomes the next creative brief.</span></li>
+          <li><span><b>Upload:</b> new creatives go into Drive with their ID, get tagged, and appear in the next reports.</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Fetch list -->
+  <section>
+    <div class="section-head">
+      <h2>What to fetch</h2>
+      <p>Paste each key into the <code>.env</code> file in the project folder yourself (copy <code>.env.example</code> and fill in the blanks), then add the same names under GitHub repo → Settings → Secrets and variables → Actions. Don't paste them into the chat.</p>
+    </div>
+    <div class="sketch fetch">
+      <div class="fetch-row"><div class="box-tick"></div><div class="what">Meta system user token + ad account ID</div><div class="where">Meta for Developers: create a Business-type app and add Marketing API. Then Business Settings → System Users: create one, give it the ad account, and generate a token with <code>ads_read</code>. Ad account ID looks like <code>act_123…</code>.</div></div>
+      <div class="fetch-row"><div class="box-tick"></div><div class="what">Linkrunner server key</div><div class="where">dashboard.linkrunner.io → Settings → Data APIs.</div></div>
+      <div class="fetch-row"><div class="box-tick"></div><div class="what">Slack webhook URL</div><div class="where">api.slack.com/apps → Create app → Incoming Webhooks → on → Add to workspace → pick the channel. Needs someone allowed to install apps.</div></div>
+      <div class="fetch-row"><div class="box-tick"></div><div class="what">GitHub private repo</div><div class="where">github.com/new, empty and private. Not a secret. I can also create it from here if the GitHub CLI is signed in on your Mac.</div></div>
+      <div class="fetch-row"><div class="box-tick"></div><div class="what">Anthropic API key</div><div class="where">console.anthropic.com → API keys. Used for tagging and the daily note.</div></div>
+      <div class="fetch-row"><div class="box-tick"></div><div class="what">Google service account key</div><div class="where">console.cloud.google.com → enable Drive API and Sheets API → IAM → Service accounts → create → Keys → add JSON key. Save the file in the project's <code>secrets/</code> folder, then share the Drive folder and catalog sheet with its email.</div></div>
+      <div class="fetch-row"><div class="box-tick"></div><div class="what">Drive folder + catalog sheet</div><div class="where">The creatives folder link, and an empty Google Sheet for the catalog.</div></div>
+      <div class="fetch-row"><div class="box-tick"></div><div class="what">2–3 creatives for the walkthrough</div><div class="where">Ideally one clear winner and one clear loser.</div></div>
+    </div>
+  </section>
+
+  <!-- 8. Build order -->
+  <section>
+    <div class="section-head">
+      <h2>Build order</h2>
+      <p>Each phase is useful on its own. Phase 1 can start once the Meta, Linkrunner and Slack keys are in.</p>
+    </div>
+    <div class="phases">
+      <div class="sketch blue phase">
+        <div class="when">Phase 1</div>
+        <h3>Daily totals</h3>
+        <p>7 metrics from both sources, flags against the 7-day average, budgets and edits, the day before updated, and the short "what changed" note.</p>
+      </div>
+      <div class="sketch blue phase">
+        <div class="when">Phase 2</div>
+        <h3>Creative performance</h3>
+        <p>Top creatives per day by Meta ad, with hook rate, hold rate, link CTR, frequency, cost per Bid Pass, and fatigue alerts.</p>
+      </div>
+      <div class="sketch blue phase">
+        <div class="when">Phase 3</div>
+        <h3>Creative understanding</h3>
+        <p>Your walkthrough becomes the guide, Job 2 tags everything in Drive, and the report gains the mix line and the Monday summary by tag.</p>
+      </div>
+    </div>
+  </section>
+
+</div>
