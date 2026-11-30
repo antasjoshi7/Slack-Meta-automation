@@ -14,6 +14,7 @@ Standard library only, so it runs anywhere with Python 3.9+.
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -28,6 +29,8 @@ LR_BID_PASS_EVENT = "bidding_pass_purchase_succeeded"
 META_BID_PASS_SUFFIX = "Bid_Pass_Purchased"  # app_custom_event.… (Android) and offsite_conversion.fb_pixel_custom.… (iOS web-to-app)
 AVG_DAYS = 7
 FLAG_THRESHOLD = 0.20  # flag a metric when it moves more than 20% vs its 7-day average
+TOP_MIN_SPEND = 300    # a creative needs this much spend (₹, all campaigns) to be ranked
+TOP_N = 3
 
 # Meta activity-log events worth showing. Delivery/review issues are left out on purpose.
 CHANGE_EVENTS = {
@@ -191,13 +194,8 @@ def pull_meta_ads(day):
         acts = {a["action_type"]: num(a["value"]) for a in r.get("actions", []) or []}
         thru = sum(num(a["value"]) for a in r.get("video_thruplay_watched_actions", []) or [])
         imp, v3 = num(r.get("impressions")), acts.get("video_view", 0.0)
-        out[r["ad_id"]] = {
-            "name": r.get("ad_name", ""), "spend": num(r.get("spend")),
-            "hook": v3 / imp if imp and v3 else None,
-            "hold": thru / v3 if v3 else None,
-            "ctr": num(r.get("inline_link_clicks")) / imp if imp else None,
-            "freq": imp / num(r.get("reach")) if num(r.get("reach")) else None,
-        }
+        out[r["ad_id"]] = {"name": r.get("ad_name", ""), "imp": imp, "v3": v3, "thru": thru,
+                           "link": num(r.get("inline_link_clicks")), "reach": num(r.get("reach"))}
     return out
 
 
@@ -215,8 +213,10 @@ def creative_titles(ad_ids):
             vid = ad["creative"]["object_story_spec"]["video_data"]["video_id"]
         except (RuntimeError, KeyError, TypeError):
             continue
-        if lib.get(vid):
-            titles[ad_id] = lib[vid].rsplit(".", 1)[0].strip()
+        name = (lib.get(vid) or "").rsplit(".", 1)[0].strip()
+        # file names like "01" or "48b3efe4…" say nothing; keep the ad name for those
+        if name and not re.fullmatch(r"[\d\s_()-]+|[0-9a-fA-F]{16,}", name):
+            titles[ad_id] = name
     return titles
 
 
@@ -459,36 +459,54 @@ def build_message(day, meta, lr, campaigns, budgets, changes, creatives=None, ad
             f"{icon} *{name}*\n{budget_txt}\n"
             f"🎟️ *{count(ll['bid_pass'])}* Bid Pass · *{cpbp}* each   _Meta: {count(mm['bid_pass'])}_"}})
 
-    # ---- creatives
+    # ---- creatives: one row per video, summed across every ad/campaign it runs in
     if creatives:
-        ranked = sorted((a for a in creatives.items() if a[1]["spend"] > 0),
-                        key=lambda kv: (-kv[1]["bid_pass"], -kv[1]["spend"]))
-        top = [kv for kv in ranked if kv[1]["bid_pass"] > 0][:3]
-        drain = [kv for kv in sorted(ranked, key=lambda kv: -kv[1]["spend"])
-                 if kv[1]["bid_pass"] == 0 and kv[1]["spend"] >= 500][:1]
+        groups = {}
+        for ad_id, a in creatives.items():
+            if a["spend"] <= 0:
+                continue
+            key = (titles or {}).get(ad_id) or a["name"]
+            g = groups.setdefault(key, {"title": key, "spend": 0.0, "bid_pass": 0.0, "camps": set(), "ads": [],
+                                        "imp": 0.0, "v3": 0.0, "thru": 0.0, "link": 0.0, "reach": 0.0, "thumb": None})
+            g["spend"] += a["spend"]
+            g["bid_pass"] += a["bid_pass"]
+            g["camps"].add(a["campaign_id"])
+            g["ads"].append((a["spend"], a["name"]))
+            if not g["thumb"] or a["spend"] == max(x[0] for x in g["ads"]):
+                g["thumb"] = a.get("thumb") or g["thumb"]
+            for k in ("imp", "v3", "thru", "link", "reach"):
+                g[k] += (ad_stats or {}).get(ad_id, {}).get(k, 0.0)
+        eligible = [g for g in groups.values() if g["spend"] >= TOP_MIN_SPEND]
+        top = sorted((g for g in eligible if g["bid_pass"] > 0),
+                     key=lambda g: (-g["bid_pass"] / g["spend"], -g["bid_pass"]))[:TOP_N]
+        drain = sorted((g for g in eligible if g["bid_pass"] == 0 and g["spend"] >= 500), key=lambda g: -g["spend"])[:1]
         if top or drain:
             blocks.append({"type": "divider"})
-            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "*Top creatives yesterday*"}})
-        for i, (ad_id, a) in enumerate(top + drain):
-            medal = "💤" if (ad_id, a) in drain else ["🥇", "🥈", "🥉"][i]
-            title = (titles or {}).get(ad_id) or a["name"]
-            st = (ad_stats or {}).get(ad_id, {})
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text":
+                f"*Top creatives yesterday*  ·  lowest cost per Bid Pass, min {inr(TOP_MIN_SPEND)} spend"}})
+        for i, g in enumerate(top + drain):
+            is_drain = g in drain
+            medal = "💤" if is_drain else ["🥇", "🥈", "🥉", "4.", "5."][i]
+            kinds = {short_campaign(campaigns.get(c, {}).get("name", ""))[0] for c in g["camps"]}
+            n = len(g["camps"])
+            where = f"{''.join(sorted(kinds))} _{n} campaign{'s' if n > 1 else ''}_"
+            if g["bid_pass"]:
+                result = f"🎟️ *{count(g['bid_pass'])}* Bid Pass · *{inr(g['spend'] / g['bid_pass'])}* each · {inr(g['spend'])} spent"
+            else:
+                result = f"Biggest spend without a Bid Pass · {inr(g['spend'])} spent"
             attn = " · ".join(x for x in (
-                f"Hook {st['hook'] * 100:.0f}%" if st.get("hook") is not None else "",
-                f"Hold {st['hold'] * 100:.0f}%" if st.get("hold") is not None else "",
-                f"Link CTR {st['ctr'] * 100:.1f}%" if st.get("ctr") is not None else "",
-                f"Freq {st['freq']:.1f}" if st.get("freq") is not None else "") if x)
-            result = (f"🎟️ *{count(a['bid_pass'])}* Bid Pass · *{inr(a['spend'] / a['bid_pass'])}* each · {inr(a['spend'])} spent"
-                      if a["bid_pass"] else f"No Bid Pass yet · {inr(a['spend'])} spent")
-            if (ad_id, a) in drain:
-                result = "Biggest spend without a Bid Pass · " + result
-            camp = campaigns.get(a["campaign_id"], {}).get("name", "")
-            icon = short_campaign(camp)[0] if camp else ""
-            where = ("iOS web-to-app" if icon == "🍎" else "Android") if camp else ""
-            sec = {"type": "section", "text": {"type": "mrkdwn", "text":
-                f"{medal} *{title}*   {icon} _{where}_\n{result}" + (f"\n{attn}" if attn else "")}}
-            if a.get("thumb"):
-                sec["accessory"] = {"type": "image", "image_url": a["thumb"], "alt_text": title[:100]}
+                f"Hook {g['v3'] / g['imp'] * 100:.0f}%" if g["imp"] and g["v3"] else "",
+                f"Hold {g['thru'] / g['v3'] * 100:.0f}%" if g["v3"] else "",
+                f"Link CTR {g['link'] / g['imp'] * 100:.1f}%" if g["imp"] else "",
+                f"Freq {g['imp'] / g['reach']:.1f}" if g["reach"] else "") if x)
+            ads = [name for _, name in sorted(g["ads"], reverse=True)]
+            ad_line = f"_Ad: {ads[0]}" + (f" +{len(ads) - 1} more" if len(ads) > 1 else "") + "_"
+            text = f"{medal} *{g['title']}*   {where}\n{result}" + (f"\n{attn}" if attn else "")
+            if g["title"] != ads[0]:
+                text += f"\n{ad_line}"
+            sec = {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+            if g["thumb"]:
+                sec["accessory"] = {"type": "image", "image_url": g["thumb"], "alt_text": g["title"][:100]}
             blocks.append(sec)
 
     # ---- changes
@@ -574,9 +592,7 @@ def main():
         time.sleep(61)  # Linkrunner allows one request per minute
         creatives = pull_lr_creatives(day)
         ad_stats = pull_meta_ads(day)
-        top_ids = set(sorted(creatives, key=lambda k: (-creatives[k]["bid_pass"], -creatives[k]["spend"]))[:3])
-        top_ids |= set(sorted(creatives, key=lambda k: -creatives[k]["spend"])[:3])
-        titles = creative_titles(top_ids)
+        titles = creative_titles([k for k, a in creatives.items() if a["spend"] > 0])
     except Exception as e:  # creatives are a bonus; never block the main report
         print(f"Creative section skipped: {e}", file=sys.stderr)
 
