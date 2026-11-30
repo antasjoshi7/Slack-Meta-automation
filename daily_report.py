@@ -162,9 +162,9 @@ def pull_linkrunner(start, end):
     return out
 
 
-def pull_lr_creatives(day):
-    """Per ad for one day, from Linkrunner (source of truth for Bid Pass). Linkrunner's creative id is the Meta ad id."""
-    params = {"from": day.isoformat(), "to": day.isoformat(), "limit": 100,
+def pull_lr_creatives(start, end):
+    """Per ad over a date range, from Linkrunner (source of truth for Bid Pass). Its creative id is the Meta ad id."""
+    params = {"from": start.isoformat(), "to": end.isoformat(), "limit": 100,
               "sort_field": "spend", "sort_order": "descending", "events": LR_BID_PASS_EVENT}
     data = http_json(LR_API + "?" + urllib.parse.urlencode(params),
                      {"linkrunner-key": os.environ["LINKRUNNER_API_KEY"]})["data"]
@@ -197,6 +197,28 @@ def pull_meta_ads(day):
         out[r["ad_id"]] = {"name": r.get("ad_name", ""), "imp": imp, "v3": v3, "thru": thru,
                            "link": num(r.get("inline_link_clicks")), "reach": num(r.get("reach"))}
     return out
+
+
+def pull_new_ads(since_dt, until_dt):
+    """Ads created since a moment, with Meta spend since launch."""
+    act = os.environ["META_AD_ACCOUNT_ID"]
+    ads = meta_get(f"{act}/ads", fields="id,name,created_time,campaign_id", limit=200,
+                   filtering=json.dumps([{"field": "created_time", "operator": "GREATER_THAN",
+                                          "value": int(since_dt.timestamp())}]))
+    return [{"id": a["id"], "name": a["name"], "campaign_id": a.get("campaign_id"),
+             "created": datetime.fromisoformat(a["created_time"].replace("+0000", "+00:00")).astimezone(IST)}
+            for a in ads if isinstance(ads, list)
+            if datetime.fromisoformat(a["created_time"].replace("+0000", "+00:00")) < until_dt]
+
+
+def ad_spend(ad_ids, start, end):
+    act = os.environ["META_AD_ACCOUNT_ID"]
+    if not ad_ids:
+        return {}
+    rows = meta_get(f"{act}/insights", level="ad", limit=500, fields="ad_id,spend",
+                    time_range=json.dumps({"since": start.isoformat(), "until": end.isoformat()}),
+                    filtering=json.dumps([{"field": "ad.id", "operator": "IN", "value": list(ad_ids)}]))
+    return {r["ad_id"]: num(r["spend"]) for r in rows if isinstance(rows, list)}
 
 
 def creative_titles(ad_ids):
@@ -344,195 +366,158 @@ def pct(c):
     return f"{arrow}{abs(c) * 100:.0f}%"
 
 
-SPARK = "▁▂▃▄▅▆▇█"
+def platform(name):
+    n = name.lower().replace("-", "").replace("_", "")
+    return "iOS" if ("ios" in n or "webtoapp" in n) else "Android"
 
 
-def spark(values):
-    vals = [v for v in values if v is not None]
-    if not vals:
+DROP_WORDS = {"campaign", "appdownload", "bidpass", "bidpasspurchase", "android", "ios", "webtoapp", "android-bidpass"}
+
+
+def short_name(name):
+    """12thOct_Naman_Campaign_Android_AppDownload_BidPass -> 12thOct Naman"""
+    parts = [p for p in re.split(r"[_\s]+", name) if p]
+    keep = [p for p in parts if p.lower() not in DROP_WORDS and not re.fullmatch(r"\d{2}-\d{2}-\d{4}", p)]
+    out = " ".join(keep).replace("CreativeTestCampaign", "CreativeTest")
+    return out or name
+
+
+def ad_label(name):
+    """The descriptive tail of an ad name: …_LAL_Whynotformals -> Whynotformals"""
+    tail = name.split("_LAL_")[-1] if "_LAL_" in name else name.rsplit("_", 1)[-1]
+    return tail or name
+
+
+def flag(c, good):
+    if c is None or good is None or abs(c) < FLAG_THRESHOLD:
         return ""
-    lo, hi = min(vals), max(vals)
-    return "".join(" " if v is None else SPARK[0 if hi == lo else int((v - lo) / (hi - lo) * 7)] for v in values)
+    return " 🟢" if (c > 0) == good else " 🔴"
 
 
-def bar(share, width=10):
-    filled = max(0, min(width, round(share * width)))
-    return "▰" * filled + "▱" * (width - filled)
-
-
-def mark(c, good):
-    """Change vs average, with a colour dot only when it moved past the threshold in a good/bad direction."""
-    if c is None:
-        return "_new_"
-    dot = ""
-    if good is not None and abs(c) >= FLAG_THRESHOLD:
-        dot = " 🟢" if (c > 0) == good else " 🔴"
-    return f"{pct(c)}{dot}"
-
-
-def short_campaign(name):
-    n = name.lower()
-    icon = "🍎" if ("ios" in n or "webtoapp" in n.replace("-", "").replace("_", "")) else "🤖"
-    return icon, name
-
-
-METRICS = [
-    # key, label, formatter, higher_is_good
-    ("bid_pass", "🎟️ Bid Pass purchases", count, True),
-    ("cost_per_bid_pass", "🏷️ Cost per Bid Pass", inr, False),
-    ("spend", "💸 Spend", inr, None),
-    ("installs", "📲 New app downloads", count, True),
-    ("impressions", "👀 Impressions", count, None),
-    ("cpm", "📡 CPM", inr, False),
-]
-
-
-def verdict(now, avg, changes):
-    """One plain sentence on what kind of day it was (Linkrunner numbers)."""
-    bp, cpbp, sp = (change(now[k], avg[k]) for k in ("bid_pass", "cost_per_bid_pass", "spend"))
-    if cpbp is not None and cpbp >= FLAG_THRESHOLD:
-        head = f"🔴 *Pricier day* — each Bid Pass cost {pct(cpbp)[1:]} more than usual."
-    elif cpbp is not None and cpbp <= -FLAG_THRESHOLD:
-        head = f"🟢 *Efficient day* — each Bid Pass cost {pct(cpbp)[1:]} less than usual."
-    elif bp is not None and bp >= FLAG_THRESHOLD:
-        head = f"🟢 *Strong day* — Bid Pass purchases {pct(bp)} on the usual."
-    elif bp is not None and bp <= -FLAG_THRESHOLD:
-        head = f"🔴 *Slow day* — Bid Pass purchases {pct(bp)} on the usual."
-    else:
-        head = "⚪ *Steady day* — in line with the last week."
-    budget_moves = [c for c in changes if "budget" in c["label"].lower()]
-    if sp is not None and abs(sp) >= FLAG_THRESHOLD:
-        why = "after a budget change" if budget_moves else "with no budget change, so Meta's delivery moved it"
-        head += f" Spend {pct(sp)} {why}."
-    return head
-
-
-def build_message(day, meta, lr, campaigns, budgets, changes, creatives=None, ad_stats=None, titles=None):
+def build_message(day, meta, lr, campaigns, budgets, changes,
+                  creatives=None, ad_stats=None, titles=None, new_ads=None, new_spend=None, new_lr=None):
     d = day.isoformat()
-    days8 = [(day - timedelta(days=i)).isoformat() for i in range(AVG_DAYS, -1, -1)]
-    avg_days = days8[:-1]
+    avg_days = [(day - timedelta(days=i)).isoformat() for i in range(1, AVG_DAYS + 1)]
     prev = (day - timedelta(days=1)).isoformat()
     meta_ids = {cid for (cid, dd), m in meta.items() if m["spend"] > 0}
-
     now, avg = derived(total(lr, d, meta_ids)), avg_of(lr, avg_days, meta_ids)
     m_now = derived(total(meta, d, meta_ids))
-    series = {k: [derived(total(lr, x, meta_ids))[k] for x in days8] for k, *_ in METRICS}
     nice_day = day.strftime("%a %-d %b")
+    titles = titles or {}
 
+    def vs(key, good):
+        c = change(now[key], avg[key])
+        return f"{pct(c)}{flag(c, good)}" if c is not None else ""
+
+    summary = (
+        f"*{count(now['bid_pass'])} Bid Pass at {inr(now['cost_per_bid_pass'])} each*"
+        f"  ·  {vs('bid_pass', True)} purchases, {vs('cost_per_bid_pass', False)} cost vs 7-day avg\n"
+        f"{inr(now['spend'])} spend {vs('spend', None)}  ·  {count(now['installs'])} installs {vs('installs', True)}"
+        f"  ·  {inr(now['cpm'])} CPM {vs('cpm', False)}\n"
+        f"_Meta's own count: {count(m_now['bid_pass'])} Bid Pass at {inr(m_now['cost_per_bid_pass'])}_"
+    )
     blocks = [
-        {"type": "header", "text": {"type": "plain_text", "text": f"📊 Ads Pulse · {nice_day}", "emoji": True}},
-        {"type": "section", "text": {"type": "mrkdwn", "text":
-            verdict(now, avg, changes) + "\n"
-            f"{inr(now['spend'])} spent → *{count(now['bid_pass'])} Bid Passes* at *{inr(now['cost_per_bid_pass'])}* each"
-            f" · {count(now['installs'])} new downloads"}},
+        {"type": "header", "text": {"type": "plain_text", "text": f"Ads Pulse · {nice_day}"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": summary}},
     ]
-    fields = []
-    for key, label, fmt, good in METRICS:
-        meta_note = ""
-        if key in ("bid_pass", "cost_per_bid_pass"):
-            meta_note = f"   _Meta: {fmt(m_now[key])}_"
-        fields.append({"type": "mrkdwn", "text":
-            f"*{label}*\n*{fmt(now[key])}*   {mark(change(now[key], avg[key]), good)}\n`{spark(series[key])}`{meta_note}"})
-    blocks.append({"type": "section", "fields": fields})
-    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
-        f"Linkrunner numbers (source of truth) · % vs {AVG_DAYS}-day average · trend line = last 8 days, "
-        f"{(day - timedelta(days=AVG_DAYS)).strftime('%-d %b')} → {day.strftime('%-d %b')}"}]})
 
-    # ---- campaigns
-    blocks.append({"type": "divider"})
-    blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "*Campaigns*"}})
+    # campaigns
+    lines = []
     for cid in sorted(meta_ids, key=lambda c: -meta.get((c, d), blank())["spend"]):
         mm, ll = meta.get((cid, d), blank()), lr.get((cid, d), blank())
         if mm["spend"] <= 0:
             continue
-        icon, name = short_campaign(campaigns[cid]["name"])
+        name = campaigns[cid]["name"]
         kind, b = budgets.get(cid, (None, None))
-        if kind in ("daily", "adsets") and b:
-            share = mm["spend"] / b
-            budget_txt = f"{bar(share)}  {inr(mm['spend'])} of {inr(b)}/day ({share * 100:.0f}%)"
-        elif kind == "lifetime":
-            budget_txt = f"{inr(mm['spend'])} · {inr(b)} lifetime budget"
-        else:
-            budget_txt = f"{inr(mm['spend'])} spent"
-        cpbp = inr(ll["spend"] / ll["bid_pass"]) if ll["bid_pass"] else "–"
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text":
-            f"{icon} *{name}*\n{budget_txt}\n"
-            f"🎟️ *{count(ll['bid_pass'])}* Bid Pass · *{cpbp}* each   _Meta: {count(mm['bid_pass'])}_"}})
+        spent = f"{inr(mm['spend'])} of {inr(b)} ({mm['spend'] / b * 100:.0f}%)" if kind in ("daily", "adsets") and b \
+            else inr(mm["spend"])
+        cpbp = f" at {inr(ll['spend'] / ll['bid_pass'])}" if ll["bid_pass"] else ""
+        lines.append(f"{platform(name)} · *{short_name(name)}*  —  {spent}  ·  {count(ll['bid_pass'])} Bid Pass{cpbp}"
+                     f"  _(Meta {count(mm['bid_pass'])})_")
+    if lines:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "*Campaigns*\n" + "\n".join(lines)}})
 
-    # ---- creatives: one row per video, summed across every ad/campaign it runs in
+    # best creatives: one row per video, summed across campaigns, ranked by cost per Bid Pass
     if creatives:
         groups = {}
         for ad_id, a in creatives.items():
             if a["spend"] <= 0:
                 continue
-            key = (titles or {}).get(ad_id) or a["name"]
-            g = groups.setdefault(key, {"title": key, "spend": 0.0, "bid_pass": 0.0, "camps": set(), "ads": [],
-                                        "imp": 0.0, "v3": 0.0, "thru": 0.0, "link": 0.0, "reach": 0.0, "thumb": None})
+            g = groups.setdefault(titles.get(ad_id) or a["name"], {"spend": 0.0, "bid_pass": 0.0, "camps": set(), "ads": [],
+                                                                  "imp": 0.0, "v3": 0.0, "thru": 0.0, "link": 0.0, "reach": 0.0})
             g["spend"] += a["spend"]
             g["bid_pass"] += a["bid_pass"]
             g["camps"].add(a["campaign_id"])
             g["ads"].append((a["spend"], a["name"]))
-            if not g["thumb"] or a["spend"] == max(x[0] for x in g["ads"]):
-                g["thumb"] = a.get("thumb") or g["thumb"]
             for k in ("imp", "v3", "thru", "link", "reach"):
                 g[k] += (ad_stats or {}).get(ad_id, {}).get(k, 0.0)
-        eligible = [g for g in groups.values() if g["spend"] >= TOP_MIN_SPEND]
-        top = sorted((g for g in eligible if g["bid_pass"] > 0),
-                     key=lambda g: (-g["bid_pass"] / g["spend"], -g["bid_pass"]))[:TOP_N]
-        drain = sorted((g for g in eligible if g["bid_pass"] == 0 and g["spend"] >= 500), key=lambda g: -g["spend"])[:1]
-        if top or drain:
-            blocks.append({"type": "divider"})
+        top = sorted(((t, g) for t, g in groups.items() if g["spend"] >= TOP_MIN_SPEND and g["bid_pass"] > 0),
+                     key=lambda tg: (-tg[1]["bid_pass"] / tg[1]["spend"], -tg[1]["bid_pass"]))[:TOP_N]
+        rows = []
+        for i, (title, g) in enumerate(top, 1):
+            ads = [n for _, n in sorted(g["ads"], reverse=True)]
+            label = ad_label(ads[0])
+            name = label if title == ads[0] else title
+            extra = [label] if label.lower() not in title.lower().replace(" ", "") and title != ads[0] else []
+            if len(g["camps"]) > 1:
+                extra.append(f"{len(g['camps'])} campaigns")
+            attn = []
+            if g["imp"] and g["v3"]:
+                attn.append(f"hook {g['v3'] / g['imp'] * 100:.0f}%")
+            if g["v3"]:
+                attn.append(f"hold {g['thru'] / g['v3'] * 100:.0f}%")
+            if g["imp"]:
+                attn.append(f"CTR {g['link'] / g['imp'] * 100:.1f}%")
+            if g["reach"]:
+                attn.append(f"freq {g['imp'] / g['reach']:.1f}")
+            rows.append(f"{i}. *{name}*" + (f" ({', '.join(extra)})" if extra else "")
+                        + f"  —  {inr(g['spend'] / g['bid_pass'])} each · {count(g['bid_pass'])} Bid Pass · {inr(g['spend'])}"
+                        + (f"\n      _{' · '.join(attn)}_" if attn else ""))
+        if rows:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text":
-                f"*Top creatives yesterday*  ·  lowest cost per Bid Pass, min {inr(TOP_MIN_SPEND)} spend"}})
-        for i, g in enumerate(top + drain):
-            is_drain = g in drain
-            medal = "💤" if is_drain else ["🥇", "🥈", "🥉", "4.", "5."][i]
-            kinds = {short_campaign(campaigns.get(c, {}).get("name", ""))[0] for c in g["camps"]}
-            n = len(g["camps"])
-            where = f"{''.join(sorted(kinds))} _{n} campaign{'s' if n > 1 else ''}_"
-            if g["bid_pass"]:
-                result = f"🎟️ *{count(g['bid_pass'])}* Bid Pass · *{inr(g['spend'] / g['bid_pass'])}* each · {inr(g['spend'])} spent"
-            else:
-                result = f"Biggest spend without a Bid Pass · {inr(g['spend'])} spent"
-            attn = " · ".join(x for x in (
-                f"Hook {g['v3'] / g['imp'] * 100:.0f}%" if g["imp"] and g["v3"] else "",
-                f"Hold {g['thru'] / g['v3'] * 100:.0f}%" if g["v3"] else "",
-                f"Link CTR {g['link'] / g['imp'] * 100:.1f}%" if g["imp"] else "",
-                f"Freq {g['imp'] / g['reach']:.1f}" if g["reach"] else "") if x)
-            ads = [name for _, name in sorted(g["ads"], reverse=True)]
-            ad_line = f"_Ad: {ads[0]}" + (f" +{len(ads) - 1} more" if len(ads) > 1 else "") + "_"
-            text = f"{medal} *{g['title']}*   {where}\n{result}" + (f"\n{attn}" if attn else "")
-            if g["title"] != ads[0]:
-                text += f"\n{ad_line}"
-            sec = {"type": "section", "text": {"type": "mrkdwn", "text": text}}
-            if g["thumb"]:
-                sec["accessory"] = {"type": "image", "image_url": g["thumb"], "alt_text": g["title"][:100]}
-            blocks.append(sec)
+                f"*Best creatives*  _lowest cost per Bid Pass, {inr(TOP_MIN_SPEND)}+ spend_\n" + "\n".join(rows)}})
 
-    # ---- changes
-    blocks.append({"type": "divider"})
-    if changes:
-        change_lines = []
-        for c in changes:
-            bits = [f"`{c['when'].strftime('%d %b %H:%M')}`", f"*{c['label']}*", c["object"]]
-            if c["detail"]:
-                bits.append(c["detail"])
-            if c["who"]:
-                bits.append(f"_by {c['who']}_")
-            change_lines.append("• " + " · ".join(bits))
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text":
-            f"🛠️ *Budget & ad changes since {day.strftime('%-d %b')}, 00:00*\n" + "\n".join(change_lines)}})
-    else:
-        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
-            f"🛠️ No budget or ad changes since {day.strftime('%-d %b')}, 00:00."}]})
+    # new ads, last 3 days
+    if new_ads is not None:
+        if new_ads:
+            rows = []
+            for a in sorted(new_ads, key=lambda a: a["created"]):
+                sp = (new_spend or {}).get(a["id"], 0.0)
+                bp = (new_lr or {}).get(a["id"], {}).get("bid_pass", 0.0)
+                res = f"{inr(sp)} spent" + (f" · {count(bp)} Bid Pass" if bp else "") if sp else "no spend yet"
+                rows.append(f"{a['created'].strftime('%-d %b')} · *{ad_label(a['name'])}*"
+                            f"  _{short_name(campaigns.get(a['campaign_id'], {}).get('name', ''))}_  —  {res}")
+            text = "*Launched in the last 3 days*\n" + "\n".join(rows)
+        else:
+            text = "*Launched in the last 3 days*\nNo new ads."
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
+
+    # changes: budget moves line by line; pauses/restarts grouped; launches are covered above
+    budget_rows, paused, resumed = [], [], []
+    for c in changes or []:
+        if "budget" in c["label"].lower():
+            budget_rows.append(f"{c['when'].strftime('%-d %b %H:%M')} · {short_name(c['object'])} · {c['detail']}")
+        elif "status" in c["label"].lower() and c["who"] != "Meta" and " → " in c["detail"]:
+            old, new = (x.strip().lower() for x in c["detail"].split(" → ", 1))
+            if old in STATUS_WORDS and new in STATUS_WORDS:
+                (paused if new in ("paused", "inactive") else resumed).append(ad_label(c["object"]))
+    rows = budget_rows[:]
+    if paused:
+        rows.append("Paused: " + ", ".join(dict.fromkeys(paused)))
+    if resumed:
+        rows.append("Turned on: " + ", ".join(dict.fromkeys(resumed)))
+    if rows:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "*Budget & status changes*\n" + "\n".join(rows)}})
+    changes = rows
 
     l_prev, m_prev = total(lr, prev, meta_ids), total(meta, prev, meta_ids)
-    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
-        f"↻ {(day - timedelta(days=1)).strftime('%-d %b')}, updated: {count(l_prev['bid_pass'])} Bid Pass"
-        f" _(Meta {count(m_prev['bid_pass'])})_ · Meta's own counts are shown in italics for comparison;"
-        f" it under-counts Android and over-counts iOS web-to-app."}]})
-    fallback = (f"Ads Pulse {nice_day}: {inr(now['spend'])} spent, {count(now['bid_pass'])} Bid Passes "
-                f"at {inr(now['cost_per_bid_pass'])} each")
+    foot = [] if changes else ["No budget or ad changes"]
+    foot.append(f"{(day - timedelta(days=1)).strftime('%-d %b')} updated: {count(l_prev['bid_pass'])} Bid Pass"
+                f" (Meta {count(m_prev['bid_pass'])})")
+    foot.append("Linkrunner is the source of truth")
+    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "  ·  ".join(foot)}]})
+    fallback = (f"Ads Pulse {nice_day}: {count(now['bid_pass'])} Bid Pass at {inr(now['cost_per_bid_pass'])}, "
+                f"{inr(now['spend'])} spend")
     return {"text": fallback, "blocks": blocks}
 
 
@@ -588,15 +573,28 @@ def main():
     changes = pull_changes(since, min(now, since + timedelta(days=2)))
 
     creatives, ad_stats, titles = {}, {}, {}
+    new_ads, new_spend, new_lr = None, {}, {}
     try:
         time.sleep(61)  # Linkrunner allows one request per minute
-        creatives = pull_lr_creatives(day)
+        creatives = pull_lr_creatives(day, day)
         ad_stats = pull_meta_ads(day)
         titles = creative_titles([k for k, a in creatives.items() if a["spend"] > 0])
     except Exception as e:  # creatives are a bonus; never block the main report
         print(f"Creative section skipped: {e}", file=sys.stderr)
+    try:
+        first = day - timedelta(days=2)
+        new_ads = pull_new_ads(datetime(first.year, first.month, first.day, tzinfo=IST),
+                               min(now, datetime(day.year, day.month, day.day, tzinfo=IST) + timedelta(days=2)))
+        if new_ads:
+            new_spend = ad_spend([a["id"] for a in new_ads], first, day)
+            if any(new_spend.values()):
+                time.sleep(61)
+                new_lr = pull_lr_creatives(first, day)
+    except Exception as e:
+        print(f"New-ads section skipped: {e}", file=sys.stderr)
 
-    payload = build_message(day, meta, lr, campaigns, budgets, changes, creatives, ad_stats, titles)
+    payload = build_message(day, meta, lr, campaigns, budgets, changes, creatives, ad_stats, titles,
+                            new_ads, new_spend, new_lr)
     if args.dry_run:
         print(as_text(payload))
     else:
