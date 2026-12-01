@@ -2,8 +2,9 @@ name: Daily Ads Pulse
 
 on:
   schedule:
-    # 03:30 UTC = 9:00 IST. GitHub can start scheduled runs a few minutes late.
-    - cron: "30 3 * * *"
+    # 02:57 UTC = 8:27 IST. GitHub often starts scheduled runs late, most of all on the
+    # hour and half hour, so this uses an off-peak minute and leaves ~30 min of slack before 9:00.
+    - cron: "57 2 * * *"
   workflow_dispatch:
     inputs:
       date:

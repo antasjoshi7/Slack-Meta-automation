@@ -382,10 +382,27 @@ def short_name(name):
     return out or name
 
 
+GENERIC_TAIL = {"ad", "ads", "adset", "final", "copy", "new", "video", "static"}
+
+
 def ad_label(name):
-    """The descriptive tail of an ad name: …_LAL_Whynotformals -> Whynotformals"""
-    tail = name.split("_LAL_")[-1] if "_LAL_" in name else name.rsplit("_", 1)[-1]
-    return tail or name
+    """The descriptive part of an ad name: …_LAL_Whynotformals -> Whynotformals, …_Open_Education_Ad -> Education"""
+    for marker in ("_LAL_", "_Open_"):
+        if marker in name:
+            name = name.split(marker)[-1]
+    parts = [p for p in re.split(r"[_\s]+", name) if p]
+    while len(parts) > 1 and (parts[-1].lower() in GENERIC_TAIL or parts[-1].isdigit()):
+        parts.pop()
+    return parts[-1] if parts else name
+
+
+def colour(c, good):
+    """▲4% with a green/red dot for good/bad moves; plain for neutral metrics or tiny moves."""
+    if c is None:
+        return ""
+    if good is None or abs(c) < 0.02:
+        return pct(c)
+    return ("🟢" if (c > 0) == good else "🔴") + pct(c)
 
 
 def flag(c, good):
@@ -395,7 +412,8 @@ def flag(c, good):
 
 
 def build_message(day, meta, lr, campaigns, budgets, changes,
-                  creatives=None, ad_stats=None, titles=None, new_ads=None, new_spend=None, new_lr=None):
+                  creatives=None, ad_stats=None, titles=None, new_ads=None, new_spend=None, new_lr=None,
+                  new_titles=None):
     d = day.isoformat()
     avg_days = [(day - timedelta(days=i)).isoformat() for i in range(1, AVG_DAYS + 1)]
     prev = (day - timedelta(days=1)).isoformat()
@@ -406,8 +424,7 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
     titles = titles or {}
 
     def vs(key, good):
-        c = change(now[key], avg[key])
-        return f"{pct(c)}{flag(c, good)}" if c is not None else ""
+        return colour(change(now[key], avg[key]), good)
 
     summary = (
         f"*{count(now['bid_pass'])} Bid Pass at {inr(now['cost_per_bid_pass'])} each*"
@@ -444,7 +461,10 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
             if a["spend"] <= 0:
                 continue
             g = groups.setdefault(titles.get(ad_id) or a["name"], {"spend": 0.0, "bid_pass": 0.0, "camps": set(), "ads": [],
-                                                                  "imp": 0.0, "v3": 0.0, "thru": 0.0, "link": 0.0, "reach": 0.0})
+                                                                  "imp": 0.0, "v3": 0.0, "thru": 0.0, "link": 0.0, "reach": 0.0,
+                                                                  "thumb": None, "thumb_spend": -1.0})
+            if a.get("thumb") and a["spend"] > g["thumb_spend"]:
+                g["thumb"], g["thumb_spend"] = a["thumb"], a["spend"]
             g["spend"] += a["spend"]
             g["bid_pass"] += a["bid_pass"]
             g["camps"].add(a["campaign_id"])
@@ -470,12 +490,17 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
                 attn.append(f"CTR {g['link'] / g['imp'] * 100:.1f}%")
             if g["reach"]:
                 attn.append(f"freq {g['imp'] / g['reach']:.1f}")
-            rows.append(f"{i}. *{name}*" + (f" ({', '.join(extra)})" if extra else "")
-                        + f"  —  {inr(g['spend'] / g['bid_pass'])} each · {count(g['bid_pass'])} Bid Pass · {inr(g['spend'])}"
-                        + (f"\n      _{' · '.join(attn)}_" if attn else ""))
+            sec = {"type": "section", "text": {"type": "mrkdwn", "text":
+                f"{i}. *{name}*" + (f" ({', '.join(extra)})" if extra else "")
+                + f"\n{inr(g['spend'] / g['bid_pass'])} each · {count(g['bid_pass'])} Bid Pass · {inr(g['spend'])} spent"
+                + (f"\n_{' · '.join(attn)}_" if attn else "")}}
+            if g["thumb"]:
+                sec["accessory"] = {"type": "image", "image_url": g["thumb"], "alt_text": name[:100]}
+            rows.append(sec)
         if rows:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text":
-                f"*Best creatives*  _lowest cost per Bid Pass, {inr(TOP_MIN_SPEND)}+ spend_\n" + "\n".join(rows)}})
+                f"*Best creatives*  _lowest cost per Bid Pass, {inr(TOP_MIN_SPEND)}+ spend_"}})
+            blocks.extend(rows)
 
     # new ads, last 3 days
     if new_ads is not None:
@@ -485,8 +510,10 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
                 sp = (new_spend or {}).get(a["id"], 0.0)
                 bp = (new_lr or {}).get(a["id"], {}).get("bid_pass", 0.0)
                 res = f"{inr(sp)} spent" + (f" · {count(bp)} Bid Pass" if bp else "") if sp else "no spend yet"
+                video = (new_titles or {}).get(a["id"])
                 rows.append(f"{a['created'].strftime('%-d %b')} · *{ad_label(a['name'])}*"
-                            f"  _{short_name(campaigns.get(a['campaign_id'], {}).get('name', ''))}_  —  {res}")
+                            + (f" ({video})" if video else "")
+                            + f"  _{short_name(campaigns.get(a['campaign_id'], {}).get('name', ''))}_  —  {res}")
             text = "*Launched in the last 3 days*\n" + "\n".join(rows)
         else:
             text = "*Launched in the last 3 days*\nNo new ads."
@@ -573,7 +600,7 @@ def main():
     changes = pull_changes(since, min(now, since + timedelta(days=2)))
 
     creatives, ad_stats, titles = {}, {}, {}
-    new_ads, new_spend, new_lr = None, {}, {}
+    new_ads, new_spend, new_lr, new_titles = None, {}, {}, {}
     try:
         time.sleep(61)  # Linkrunner allows one request per minute
         creatives = pull_lr_creatives(day, day)
@@ -586,6 +613,7 @@ def main():
         new_ads = pull_new_ads(datetime(first.year, first.month, first.day, tzinfo=IST),
                                min(now, datetime(day.year, day.month, day.day, tzinfo=IST) + timedelta(days=2)))
         if new_ads:
+            new_titles = creative_titles([a["id"] for a in new_ads])
             new_spend = ad_spend([a["id"] for a in new_ads], first, day)
             if any(new_spend.values()):
                 time.sleep(61)
@@ -594,7 +622,7 @@ def main():
         print(f"New-ads section skipped: {e}", file=sys.stderr)
 
     payload = build_message(day, meta, lr, campaigns, budgets, changes, creatives, ad_stats, titles,
-                            new_ads, new_spend, new_lr)
+                            new_ads, new_spend, new_lr, new_titles)
     if args.dry_run:
         print(as_text(payload))
     else:
