@@ -2,9 +2,10 @@ name: Daily Ads Pulse
 
 on:
   schedule:
-    # 02:57 UTC = 8:27 IST. GitHub often starts scheduled runs late, most of all on the
-    # hour and half hour, so this uses an off-peak minute and leaves ~30 min of slack before 9:00.
-    - cron: "57 2 * * *"
+    # The main trigger is cron-job.org calling workflow_dispatch at 8:30 IST, because
+    # GitHub's own schedule is often late or skipped. This 03:50 UTC (9:20 IST) run is
+    # only a backup: it does nothing if a run already succeeded today.
+    - cron: "50 3 * * *"
   workflow_dispatch:
     inputs:
       date:
@@ -15,16 +16,33 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   report:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Skip the backup run if today's report already went out
+        id: guard
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SINCE=$(date -u -d @$(TZ=Asia/Kolkata date -d 'today 00:00' +%s) +%Y-%m-%dT%H:%M:%SZ)
+          DONE=$(gh api -X GET "repos/${{ github.repository }}/actions/workflows/daily-report.yml/runs" -f status=success -f "created=>=$SINCE" --jq '.total_count')
+          echo "Successful runs since $SINCE: $DONE"
+          if [ "$DONE" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
+        if: steps.guard.outputs.skip != 'true'
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.skip != 'true'
         with:
           python-version: "3.12"
       - name: Build and post the report
+        if: steps.guard.outputs.skip != 'true'
         env:
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           META_AD_ACCOUNT_ID: ${{ secrets.META_AD_ACCOUNT_ID }}
