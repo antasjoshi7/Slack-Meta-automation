@@ -8,3 +8,4 @@ __pycache__/
 *.pyc
 .venv/
 node_modules/
+last_rejected_payload.json

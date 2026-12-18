@@ -26,11 +26,13 @@ IST = timezone(timedelta(hours=5, minutes=30))
 META_API = "https://graph.facebook.com/v27.0"
 LR_API = "https://api.linkrunner.io/api/v1/reporting/campaigns"
 LR_BID_PASS_EVENT = "bidding_pass_purchase_succeeded"
+LR_ORDER_EVENT = "order_placed"  # a Linkrunner payment event: count and ₹ total
 META_BID_PASS_SUFFIX = "Bid_Pass_Purchased"  # app_custom_event.… (Android) and offsite_conversion.fb_pixel_custom.… (iOS web-to-app)
 AVG_DAYS = 7
 FLAG_THRESHOLD = 0.20  # flag a metric when it moves more than 20% vs its 7-day average
-TOP_MIN_SPEND = 300    # a creative needs this much spend (₹, all campaigns) to be ranked
+TOP_MIN_SPEND = 300    # a creative needs this much spend (₹, all campaigns) and at least one order to be ranked
 TOP_N = 3
+NEW_ADS_SHOWN = 8       # new videos listed by spend; the rest are summed in one line
 
 # Meta activity-log events worth showing. Delivery/review issues are left out on purpose.
 CHANGE_EVENTS = {
@@ -162,25 +164,39 @@ def pull_linkrunner(start, end):
     return out
 
 
-def pull_lr_creatives(start, end):
-    """Per ad over a date range, from Linkrunner (source of truth for Bid Pass). Its creative id is the Meta ad id."""
+def lr_orders(x):
+    o = (x.get("payment_events") or {}).get(LR_ORDER_EVENT) or {}
+    return {"orders": num(o.get("count")), "revenue": num(o.get("total"))}
+
+
+def pull_lr_range(start, end):
+    """Totals over a date range from Linkrunner, the source of truth for Bid Pass and orders:
+    per ad (its creative id is the Meta ad id) and per Meta campaign. Orders only come in
+    this form; Linkrunner's per-day breakdown leaves payment events out."""
     params = {"from": start.isoformat(), "to": end.isoformat(), "limit": 100,
-              "sort_field": "spend", "sort_order": "descending", "events": LR_BID_PASS_EVENT}
+              "sort_field": "spend", "sort_order": "descending",
+              "events": f"{LR_BID_PASS_EVENT},{LR_ORDER_EVENT}"}  # payment events only come back when named
     data = http_json(LR_API + "?" + urllib.parse.urlencode(params),
                      {"linkrunner-key": os.environ["LINKRUNNER_API_KEY"]})["data"]
-    out = {}
+    ads, camps = {}, {}
     for c in data["campaigns"]:
         if not c.get("meta_campaign_id"):
             continue
+        camps[str(c["meta_campaign_id"])] = lr_orders(c)
         for s in c.get("adSets") or []:
             for a in s.get("adCreatives") or []:
-                out[str(a["id"])] = {
+                ads[str(a["id"])] = {
                     "name": a.get("name", ""), "thumb": a.get("thumbnail_url"),
                     "campaign_id": str(c["meta_campaign_id"]),
                     "spend": num(a.get("spend")), "installs": num(a.get("installs")),
                     "bid_pass": num((a.get("custom_events") or {}).get(LR_BID_PASS_EVENT, {}).get("count")),
+                    **lr_orders(a),
                 }
-    return out
+    return ads, camps
+
+
+def pull_lr_creatives(start, end):
+    return pull_lr_range(start, end)[0]
 
 
 def pull_meta_ads(day):
@@ -225,16 +241,24 @@ def creative_titles(ad_ids):
     """Video file name per ad (same as the file name in Drive), via the ad account's video library."""
     act = os.environ["META_AD_ACCOUNT_ID"]
     try:
-        lib = {v["id"]: v.get("title", "") for v in meta_get(f"{act}/advideos", fields="id,title", limit=500)}
+        # pages of 100: Meta refuses 500 at once now that the library is large (588 videos in Dec 2026)
+        lib = {v["id"]: v.get("title", "") for v in meta_get(f"{act}/advideos", fields="id,title", limit=100)}
     except RuntimeError:
         return {}
-    titles = {}
-    for ad_id in ad_ids:
+    titles, ad_ids = {}, list(dict.fromkeys(ad_ids))
+    videos = {}
+    for i in range(0, len(ad_ids), 25):  # batched: one call per ad used up the account's API quota
         try:
-            ad = meta_get(ad_id, fields="creative{object_story_spec{video_data{video_id}}}")
-            vid = ad["creative"]["object_story_spec"]["video_data"]["video_id"]
-        except (RuntimeError, KeyError, TypeError):
+            ads = meta_get(f"{act}/ads", fields="id,creative{object_story_spec{video_data{video_id}}}", limit=25,
+                           filtering=json.dumps([{"field": "id", "operator": "IN", "value": ad_ids[i:i + 25]}]))
+        except RuntimeError:
             continue
+        for ad in ads if isinstance(ads, list) else []:
+            try:
+                videos[ad["id"]] = ad["creative"]["object_story_spec"]["video_data"]["video_id"]
+            except (KeyError, TypeError):
+                pass
+    for ad_id, vid in videos.items():
         name = (lib.get(vid) or "").rsplit(".", 1)[0].strip()
         # file names like "01" or "48b3efe4…" say nothing; keep the ad name for those
         if name and not re.fullmatch(r"[\d\s_()-]+|[0-9a-fA-F]{16,}", name):
@@ -396,6 +420,14 @@ def ad_label(name):
     return parts[-1] if parts else name
 
 
+def sales(orders, revenue, spend=None):
+    """'Revenue ₹X · Orders N · AOV ₹Y · ₹Z per order', or '' when there were no orders."""
+    if not orders:
+        return ""
+    per = f" · *{inr(spend / orders)} per order*" if spend else ""
+    return f"Revenue {inr(revenue)} · Orders {count(orders)} · AOV {inr(revenue / orders)}{per}"
+
+
 def colour(c, good):
     """▲4% with a green/red dot for good/bad moves; plain for neutral metrics or tiny moves."""
     if c is None:
@@ -413,7 +445,7 @@ def flag(c, good):
 
 def build_message(day, meta, lr, campaigns, budgets, changes,
                   creatives=None, ad_stats=None, titles=None, new_ads=None, new_spend=None, new_lr=None,
-                  new_titles=None):
+                  new_titles=None, camp_orders=None):
     d = day.isoformat()
     avg_days = [(day - timedelta(days=i)).isoformat() for i in range(1, AVG_DAYS + 1)]
     prev = (day - timedelta(days=1)).isoformat()
@@ -431,7 +463,9 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
         f"  ·  {vs('bid_pass', True)} purchases, {vs('cost_per_bid_pass', False)} cost vs 7-day avg\n"
         f"{inr(now['spend'])} spend {vs('spend', None)}  ·  {count(now['installs'])} installs {vs('installs', True)}"
         f"  ·  {inr(now['cpm'])} CPM {vs('cpm', False)}\n"
-        f"_Meta's own count: {count(m_now['bid_pass'])} Bid Pass at {inr(m_now['cost_per_bid_pass'])}_"
+        + (f"{sales(sum(o['orders'] for o in camp_orders.values()), sum(o['revenue'] for o in camp_orders.values()), now['spend'])}\n"
+           if camp_orders and any(o["orders"] for o in camp_orders.values()) else "")
+        + f"_Meta's own count: {count(m_now['bid_pass'])} Bid Pass at {inr(m_now['cost_per_bid_pass'])}_"
     )
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": f"Ads Pulse · {nice_day}"}},
@@ -440,7 +474,10 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
 
     # campaigns
     lines = []
-    for cid in sorted(meta_ids, key=lambda c: -meta.get((c, d), blank())["spend"]):
+    def per_order(cid):  # cheapest cost per order first; campaigns without orders follow, by spend
+        sp, o = meta.get((cid, d), blank())["spend"], (camp_orders or {}).get(cid, {}).get("orders", 0.0)
+        return (0, sp / o) if o else (1, -sp)
+    for cid in sorted(meta_ids, key=per_order):
         mm, ll = meta.get((cid, d), blank()), lr.get((cid, d), blank())
         if mm["spend"] <= 0:
             continue
@@ -449,12 +486,15 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
         spent = f"{inr(mm['spend'])} of {inr(b)} ({mm['spend'] / b * 100:.0f}%)" if kind in ("daily", "adsets") and b \
             else inr(mm["spend"])
         cpbp = f" at {inr(ll['spend'] / ll['bid_pass'])}" if ll["bid_pass"] else ""
+        o = (camp_orders or {}).get(cid, {})
+        sold = sales(o.get("orders"), o.get("revenue", 0.0), mm["spend"])
         lines.append(f"{platform(name)} · *{short_name(name)}*  —  {spent}  ·  {count(ll['bid_pass'])} Bid Pass{cpbp}"
-                     f"  _(Meta {count(mm['bid_pass'])})_")
+                     f"  _(Meta {count(mm['bid_pass'])})_" + (f"\n      {sold}" if sold else ""))
     if lines:
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "*Campaigns*\n" + "\n".join(lines)}})
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text":
+            "*Campaigns*  _cheapest cost per order first_\n" + "\n".join(lines)}})
 
-    # best creatives: one row per video, summed across campaigns, ranked by cost per Bid Pass
+    # best creatives: one row per video, summed across campaigns, ranked by cost per order (Linkrunner order_placed)
     if creatives:
         groups = {}
         for ad_id, a in creatives.items():
@@ -462,17 +502,20 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
                 continue
             g = groups.setdefault(titles.get(ad_id) or a["name"], {"spend": 0.0, "bid_pass": 0.0, "camps": set(), "ads": [],
                                                                   "imp": 0.0, "v3": 0.0, "thru": 0.0, "link": 0.0, "reach": 0.0,
+                                                                  "orders": 0.0, "revenue": 0.0,
                                                                   "thumb": None, "thumb_spend": -1.0})
             if a.get("thumb") and a["spend"] > g["thumb_spend"]:
                 g["thumb"], g["thumb_spend"] = a["thumb"], a["spend"]
             g["spend"] += a["spend"]
             g["bid_pass"] += a["bid_pass"]
+            g["orders"] += a.get("orders", 0.0)
+            g["revenue"] += a.get("revenue", 0.0)
             g["camps"].add(a["campaign_id"])
             g["ads"].append((a["spend"], a["name"]))
             for k in ("imp", "v3", "thru", "link", "reach"):
                 g[k] += (ad_stats or {}).get(ad_id, {}).get(k, 0.0)
-        top = sorted(((t, g) for t, g in groups.items() if g["spend"] >= TOP_MIN_SPEND and g["bid_pass"] > 0),
-                     key=lambda tg: (-tg[1]["bid_pass"] / tg[1]["spend"], -tg[1]["bid_pass"]))[:TOP_N]
+        top = sorted(((t, g) for t, g in groups.items() if g["spend"] >= TOP_MIN_SPEND and g["orders"] > 0),
+                     key=lambda tg: (tg[1]["spend"] / tg[1]["orders"], -tg[1]["orders"]))[:TOP_N]
         rows = []
         for i, (title, g) in enumerate(top, 1):
             ads = [n for _, n in sorted(g["ads"], reverse=True)]
@@ -492,32 +535,54 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
                 attn.append(f"freq {g['imp'] / g['reach']:.1f}")
             sec = {"type": "section", "text": {"type": "mrkdwn", "text":
                 f"{i}. *{name}*" + (f" ({', '.join(extra)})" if extra else "")
-                + f"\n{inr(g['spend'] / g['bid_pass'])} each · {count(g['bid_pass'])} Bid Pass · {inr(g['spend'])} spent"
+                + f"\n{sales(g['orders'], g['revenue'], g['spend'])}"
+                + f"\n{inr(g['spend'])} spent · {count(g['bid_pass'])} Bid Pass"
+                + (f" at {inr(g['spend'] / g['bid_pass'])}" if g["bid_pass"] else "")
                 + (f"\n_{' · '.join(attn)}_" if attn else "")}}
             if g["thumb"]:
                 sec["accessory"] = {"type": "image", "image_url": g["thumb"], "alt_text": name[:100]}
             rows.append(sec)
         if rows:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text":
-                f"*Best creatives*  _lowest cost per Bid Pass, {inr(TOP_MIN_SPEND)}+ spend_"}})
+                f"*Best creatives*  _lowest cost per order, {inr(TOP_MIN_SPEND)}+ spend_"}})
             blocks.extend(rows)
 
-    # new ads, last 3 days
+    # new ads, last 3 days: one row per video (the same video is often launched in several ad sets)
     if new_ads is not None:
         if new_ads:
-            rows = []
-            for a in sorted(new_ads, key=lambda a: a["created"]):
-                sp = (new_spend or {}).get(a["id"], 0.0)
-                bp = (new_lr or {}).get(a["id"], {}).get("bid_pass", 0.0)
-                res = f"{inr(sp)} spent" + (f" · {count(bp)} Bid Pass" if bp else "") if sp else "no spend yet"
+            groups = {}
+            for a in new_ads:
                 video = (new_titles or {}).get(a["id"])
-                rows.append(f"{a['created'].strftime('%-d %b')} · *{ad_label(a['name'])}*"
-                            + (f" ({video})" if video else "")
-                            + f"  _{short_name(campaigns.get(a['campaign_id'], {}).get('name', ''))}_  —  {res}")
-            text = "*Launched in the last 3 days*\n" + "\n".join(rows)
+                key = (video or ad_label(a["name"])).lower()
+                g = groups.setdefault(key, {"video": video, "labels": [], "camps": set(), "first": a["created"],
+                                            "spend": 0.0, "bid_pass": 0.0, "orders": 0.0, "revenue": 0.0, "ads": 0})
+                l = (new_lr or {}).get(a["id"], {})
+                g["labels"].append(((new_spend or {}).get(a["id"], 0.0), ad_label(a["name"])))
+                g["camps"].add(short_name(campaigns.get(a["campaign_id"], {}).get("name", "")))
+                g["first"] = min(g["first"], a["created"])
+                g["spend"] += (new_spend or {}).get(a["id"], 0.0)
+                g["ads"] += 1
+                for k in ("bid_pass", "orders", "revenue"):
+                    g[k] += l.get(k, 0.0)
+            ranked = sorted(groups.values(), key=lambda g: (-g["spend"], g["first"]))
+            shown, rest = ranked[:NEW_ADS_SHOWN], ranked[NEW_ADS_SHOWN:]
+            rows = []
+            for g in shown:
+                label = max(g["labels"])[1]
+                name = f"*{label}*" + (f" ({g['video']})" if g["video"] else "")
+                where = ", ".join(sorted(c for c in g["camps"] if c))
+                if g["ads"] > 1:
+                    where += f" · {g['ads']} ads"
+                res = (f"{inr(g['spend'])} spent" + (f" · {count(g['bid_pass'])} Bid Pass" if g["bid_pass"] else "")
+                       if g["spend"] else "no spend yet")
+                sold = sales(g["orders"], g["revenue"], g["spend"])
+                rows.append(f"{g['first'].strftime('%-d %b')} · {name}  _{where}_  —  {res}" + (f"\n      {sold}" if sold else ""))
+            if rest:
+                rows.append(f"_+{len(rest)} more, {inr(sum(g['spend'] for g in rest))} spent between them_")
+            text = f"*Launched in the last 3 days*  _{len(new_ads)} ads, {len(groups)} videos_\n" + "\n".join(rows)
         else:
             text = "*Launched in the last 3 days*\nNo new ads."
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text[:2990]}})
 
     # changes: budget moves line by line; pauses/restarts grouped; launches are covered above
     budget_rows, paused, resumed = [], [], []
@@ -545,6 +610,9 @@ def build_message(day, meta, lr, campaigns, budgets, changes,
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "  ·  ".join(foot)}]})
     fallback = (f"Ads Pulse {nice_day}: {count(now['bid_pass'])} Bid Pass at {inr(now['cost_per_bid_pass'])}, "
                 f"{inr(now['spend'])} spend")
+    for b in blocks:  # Slack rejects a section over 3,000 characters
+        if b["type"] == "section" and len(b["text"]["text"]) > 2990:
+            b["text"]["text"] = b["text"]["text"][:2980].rsplit("\n", 1)[0] + "\n_…cut to fit Slack_"
     return {"text": fallback, "blocks": blocks}
 
 
@@ -561,6 +629,12 @@ def post_to_slack(payload):
             b.pop("accessory", None)
         res = send(payload)
     if res != "ok":
+        res = str(res).replace(os.environ["SLACK_WEBHOOK_URL"], "<slack webhook>")  # never print the webhook
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "last_rejected_payload.json"), "w") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
         raise RuntimeError(f"Slack said: {res}")
 
 
@@ -595,15 +669,19 @@ def main():
     meta, campaigns = pull_meta(start, day)
     lr = pull_linkrunner(start, day)
     spent_ids = {cid for (cid, d), m in meta.items() if d == day.isoformat() and m["spend"] > 0}
-    budgets = pull_budgets(spent_ids) if spent_ids else {}
     since = datetime(day.year, day.month, day.day, tzinfo=IST)
-    changes = pull_changes(since, min(now, since + timedelta(days=2)))
+    budgets, changes = {}, []
+    try:  # budgets and changes are context; a Meta rate limit here must not stop the report
+        budgets = pull_budgets(spent_ids) if spent_ids else {}
+        changes = pull_changes(since, min(now, since + timedelta(days=2)))
+    except Exception as e:
+        print(f"Budgets/changes skipped: {e}", file=sys.stderr)
 
-    creatives, ad_stats, titles = {}, {}, {}
+    creatives, ad_stats, titles, camp_orders = {}, {}, {}, None
     new_ads, new_spend, new_lr, new_titles = None, {}, {}, {}
     try:
         time.sleep(61)  # Linkrunner allows one request per minute
-        creatives = pull_lr_creatives(day, day)
+        creatives, camp_orders = pull_lr_range(day, day)
         ad_stats = pull_meta_ads(day)
         titles = creative_titles([k for k, a in creatives.items() if a["spend"] > 0])
     except Exception as e:  # creatives are a bonus; never block the main report
@@ -622,12 +700,19 @@ def main():
         print(f"New-ads section skipped: {e}", file=sys.stderr)
 
     payload = build_message(day, meta, lr, campaigns, budgets, changes, creatives, ad_stats, titles,
-                            new_ads, new_spend, new_lr, new_titles)
+                            new_ads, new_spend, new_lr, new_titles, camp_orders)
     if args.dry_run:
         print(as_text(payload))
     else:
         post_to_slack(payload)
         print("Posted to Slack.")
+        if os.environ.get("SHEET_WEBHOOK_URL"):
+            try:  # the Growth Log sheet is a bonus; a failure here never undoes the Slack post
+                import sheet_log
+                time.sleep(61)  # Linkrunner allows one request per minute
+                sheet_log.run(max(day - timedelta(days=sheet_log.REFRESH_DAYS), sheet_log.LOG_START), day)
+            except Exception as e:
+                print(f"Growth Log sheet skipped: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":
